@@ -1,13 +1,48 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#101828" />
-    <meta name="description" content="Connectify – a real-time messaging application" />
-    <title>Connectify – Chat</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b1120" />
+    <meta name="color-scheme" content="dark" />
+
+    <title>Connectify – Real-Time Chat</title>
+    <meta
+      name="description"
+      content="Connectify – fast, modern real-time messaging with read receipts, reactions, replies, typing indicators and live presence."
+    />
+
+    <!-- Favicon (inline SVG matching Connectify brand) -->
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%237c5cff'/%3E%3Cstop offset='100%25' stop-color='%234f46e5'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M32 16c-9.9 0-18 6.8-18 15.2 0 4.5 2.3 8.5 6 11.3L18 50l8.2-4.1c1.8.5 3.8.7 5.8.7 9.9 0 18-6.8 18-15.4C50 22.8 41.9 16 32 16z' fill='none' stroke='%23ffffff' stroke-width='4' stroke-linejoin='round'/%3E%3C/svg%3E"
+    />
+
+    <!-- Open Graph / Social Share Preview -->
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Connectify – Real-Time Chat" />
+    <meta
+      property="og:description"
+      content="Fast, modern real-time messaging with read receipts, emoji reactions, replies, editing and live presence."
+    />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="Connectify – Real-Time Chat" />
+    <meta
+      name="twitter:description"
+      content="Fast, modern real-time messaging with read receipts, emoji reactions, replies, editing and live presence."
+    />
+
+    <!-- Inter Font -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
   </head>
-  <body>
+  <body class="bg-[#0b1120] text-slate-100 antialiased">
+    <noscript>You need to enable JavaScript to run Connectify.</noscript>
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
