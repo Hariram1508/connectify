@@ -7,6 +7,7 @@ import { connectDB } from "./config/db.js";
 import authRoutes from "./routes/authRoutes.js";
 import userRoutes from "./routes/userRoutes.js";
 import chatRoutes from "./routes/chatRoutes.js";
+import { UPLOADS_DIR } from "./controllers/uploadController.js";
 import { configureSocket } from "./socket/index.js";
 
 if (!process.env.MONGO_URI || !process.env.JWT_SECRET) {
@@ -28,7 +29,8 @@ const allowedOrigins = (process.env.CLIENT_URL || "http://localhost:5173")
   });
 
 app.use(cors({ origin: allowedOrigins, credentials: true }));
-app.use(express.json({ limit: "1mb" }));
+app.use(express.json({ limit: "15mb" }));
+app.use("/uploads", express.static(UPLOADS_DIR));
 
 app.get("/", (_req, res) => res.json({ message: "Connectify API is running" }));
 app.use("/api/auth", authRoutes);
