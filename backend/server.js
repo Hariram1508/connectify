@@ -17,7 +17,15 @@ if (!process.env.MONGO_URI || !process.env.JWT_SECRET) {
 const app = express();
 const server = http.createServer(app);
 const allowedOrigins = (process.env.CLIENT_URL || "http://localhost:5173")
-  .split(",").map((origin) => origin.trim());
+  .split(",")
+  .map((origin) => {
+    const trimmed = origin.trim().replace(/\/+$/, "");
+    try {
+      return new URL(trimmed).origin;
+    } catch {
+      return trimmed;
+    }
+  });
 
 app.use(cors({ origin: allowedOrigins, credentials: true }));
 app.use(express.json({ limit: "1mb" }));

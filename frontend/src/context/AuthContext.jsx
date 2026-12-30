@@ -1,37 +1,49 @@
-import { createContext, useContext, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useMemo, useState } from "react";
 import { api } from "../services/api";
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(() => {
-    try { return JSON.parse(localStorage.getItem("connectify-user")); }
-    catch { return null; }
+    try {
+      return JSON.parse(localStorage.getItem("connectify-user"));
+    } catch {
+      return null;
+    }
   });
 
-  const saveSession = (data) => {
+  const saveSession = useCallback((data) => {
     localStorage.setItem("connectify-token", data.token);
     localStorage.setItem("connectify-user", JSON.stringify(data.user));
     setUser(data.user);
-  };
+  }, []);
 
-  const login = async (form) => {
+  const updateUser = useCallback((nextUser) => {
+    localStorage.setItem("connectify-user", JSON.stringify(nextUser));
+    setUser(nextUser);
+  }, []);
+
+  const login = useCallback(async (form) => {
     const { data } = await api.post("/auth/login", form);
     saveSession(data);
-  };
+  }, [saveSession]);
 
-  const register = async (form) => {
+  const register = useCallback(async (form) => {
     const { data } = await api.post("/auth/register", form);
     saveSession(data);
-  };
+  }, [saveSession]);
 
-  const logout = () => {
+  const logout = useCallback(() => {
     localStorage.removeItem("connectify-token");
     localStorage.removeItem("connectify-user");
     setUser(null);
-  };
+  }, []);
 
-  const value = useMemo(() => ({ user, login, register, logout }), [user]);
+  const value = useMemo(
+    () => ({ user, login, register, logout, updateUser }),
+    [user, login, register, logout, updateUser]
+  );
+
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
