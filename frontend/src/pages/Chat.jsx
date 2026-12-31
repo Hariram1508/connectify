@@ -1,12 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { io } from "socket.io-client";
+import CallModal from "../components/CallModal";
 import ChatWindow from "../components/ChatWindow";
+import CreateGroupModal from "../components/CreateGroupModal";
+import ImageLightbox from "../components/ImageLightbox";
 import ProfileModal from "../components/ProfileModal";
+import RightSidebar from "../components/RightSidebar";
 import Sidebar from "../components/Sidebar";
-import UserInfoModal from "../components/UserInfoModal";
 import { useAuth } from "../context/AuthContext";
 import { API_URL, api, getError } from "../services/api";
 import { playMessageSound } from "../utils/chat";
+
+const RTC_CONFIG = {
+  iceServers: [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:stun1.l.google.com:19302" }
+  ]
+};
+
+const IDLE_CALL = {
+  status: "idle", // idle | calling | incoming | connected
+  callType: "audio",
+  peerId: null,
+  peerUser: null,
+  offer: null,
+  localStream: null,
+  remoteStream: null,
+  muted: false,
+  videoOff: false,
+  duration: 0
+};
 
 export default function Chat() {
   const { user, logout, updateUser } = useAuth();
@@ -18,9 +41,21 @@ export default function Chat() {
   const [typingMap, setTypingMap] = useState({});
   const [socket, setSocket] = useState(null);
   const [mobileOpen, setMobileOpen] = useState(true);
+  const [rightSidebarOpen, setRightSidebarOpen] = useState(false);
   const [notice, setNotice] = useState(null);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [userInfoOpen, setUserInfoOpen] = useState(false);
+  const [newGroupOpen, setNewGroupOpen] = useState(false);
+  const [lightboxAttachment, setLightboxAttachment] = useState(null);
+  const [callState, setCallState] = useState(IDLE_CALL);
+
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem("connectify-theme") === "light" ? "light" : "dark";
+    } catch {
+      return "dark";
+    }
+  });
+
   const [soundEnabled, setSoundEnabled] = useState(() => {
     try {
       return localStorage.getItem("connectify-sound") !== "off";
@@ -33,17 +68,40 @@ export default function Chat() {
   const soundRef = useRef(soundEnabled);
   const userIdRef = useRef(user?._id);
   const noticeTimerRef = useRef(null);
+  const pcRef = useRef(null);
+  const callStateRef = useRef(callState);
+  const callTimerRef = useRef(null);
 
   useEffect(() => {
     selectedRef.current = selected;
   }, [selected]);
 
   useEffect(() => {
+    callStateRef.current = callState;
+  }, [callState]);
+
+  useEffect(() => {
+    const html = document.documentElement;
+    if (theme === "light") {
+      html.classList.add("light");
+      html.classList.remove("dark");
+    } else {
+      html.classList.remove("light");
+      html.classList.add("dark");
+    }
+    try {
+      localStorage.setItem("connectify-theme", theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
+
+  useEffect(() => {
     soundRef.current = soundEnabled;
     try {
       localStorage.setItem("connectify-sound", soundEnabled ? "on" : "off");
     } catch {
-      // ignore storage errors
+      // ignore
     }
   }, [soundEnabled]);
 
@@ -55,6 +113,18 @@ export default function Chat() {
     setNotice({ text, type });
     clearTimeout(noticeTimerRef.current);
     noticeTimerRef.current = setTimeout(() => setNotice(null), 3500);
+  }, []);
+
+  const cleanupCall = useCallback(() => {
+    clearInterval(callTimerRef.current);
+    callTimerRef.current = null;
+    if (pcRef.current) {
+      pcRef.current.close();
+      pcRef.current = null;
+    }
+    const current = callStateRef.current;
+    current.localStream?.getTracks().forEach((t) => t.stop());
+    setCallState(IDLE_CALL);
   }, []);
 
   const loadConversations = useCallback(async () => {
@@ -70,7 +140,7 @@ export default function Chat() {
     loadConversations();
   }, [loadConversations]);
 
-  // Single persistent Socket.IO connection for the entire session
+  // Persistent Socket.IO connection
   useEffect(() => {
     const token = localStorage.getItem("connectify-token");
     if (!token) return;
@@ -94,11 +164,13 @@ export default function Chat() {
     connection.on("user-last-seen", ({ userId, lastSeen }) => {
       setConversations((current) =>
         current.map((c) =>
-          c.user?._id === userId ? { ...c, user: { ...c.user, lastSeen } } : c
+          !c.isGroup && c.user?._id === userId
+            ? { ...c, user: { ...c.user, lastSeen } }
+            : c
         )
       );
       setSelected((current) =>
-        current?.user?._id === userId
+        current && !current.isGroup && current.user?._id === userId
           ? { ...current, user: { ...current.user, lastSeen } }
           : current
       );
@@ -145,11 +217,12 @@ export default function Chat() {
             ...c,
             lastMessage: message,
             updatedAt: message.createdAt,
-            unreadCount: active?._id === conversationId
-              ? 0
-              : shouldIncrementUnread
-                ? (c.unreadCount || 0) + 1
-                : c.unreadCount || 0
+            unreadCount:
+              active?._id === conversationId
+                ? 0
+                : shouldIncrementUnread
+                  ? (c.unreadCount || 0) + 1
+                  : c.unreadCount || 0
           };
         });
 
@@ -185,14 +258,11 @@ export default function Chat() {
           return { ...m, seenBy: [...existing, seenByUserId] };
         })
       );
-
       setConversations((current) =>
         current.map((c) => {
           if (c._id !== conversationId) return c;
           const next = { ...c };
-          if (seenByUserId === userIdRef.current) {
-            next.unreadCount = 0;
-          }
+          if (seenByUserId === userIdRef.current) next.unreadCount = 0;
           if (c.lastMessage) {
             const existing = c.lastMessage.seenBy || [];
             if (!existing.includes(seenByUserId)) {
@@ -207,12 +277,88 @@ export default function Chat() {
       );
     });
 
+    connection.on("chat-cleared", ({ conversationId }) => {
+      if (selectedRef.current?._id === conversationId) setMessages([]);
+      setConversations((current) =>
+        current.map((c) =>
+          c._id === conversationId ? { ...c, lastMessage: null, unreadCount: 0 } : c
+        )
+      );
+    });
+
+    connection.on("group-added", (conversation) => {
+      setConversations((current) => {
+        if (current.some((c) => c._id === conversation._id)) return current;
+        return [conversation, ...current];
+      });
+    });
+
+    connection.on("group-updated", (conversation) => {
+      setConversations((current) =>
+        current.map((c) => (c._id === conversation._id ? { ...c, ...conversation } : c))
+      );
+      if (selectedRef.current?._id === conversation._id) {
+        setSelected((current) => ({ ...current, ...conversation }));
+      }
+    });
+
     connection.on("typing", ({ conversationId, userId, isTyping }) => {
       if (userId === userIdRef.current) return;
       setTypingMap((current) => ({
         ...current,
         [conversationId]: Boolean(isTyping)
       }));
+    });
+
+    // WebRTC signaling events
+    connection.on("incoming-call", ({ from, fromUser, offer, callType }) => {
+      if (callStateRef.current.status !== "idle") {
+        connection.emit("call-rejected", { to: from });
+        return;
+      }
+      if (soundRef.current) playMessageSound();
+      setCallState({
+        ...IDLE_CALL,
+        status: "incoming",
+        callType,
+        peerId: from,
+        peerUser: fromUser,
+        offer
+      });
+    });
+
+    connection.on("call-accepted", async ({ answer }) => {
+      if (!pcRef.current) return;
+      try {
+        await pcRef.current.setRemoteDescription(new RTCSessionDescription(answer));
+        setCallState((prev) => ({ ...prev, status: "connected", duration: 0 }));
+        clearInterval(callTimerRef.current);
+        callTimerRef.current = setInterval(() => {
+          setCallState((prev) => ({ ...prev, duration: prev.duration + 1 }));
+        }, 1000);
+      } catch {
+        cleanupCall();
+      }
+    });
+
+    connection.on("call-rejected", () => {
+      showNotice("Call declined", "info");
+      cleanupCall();
+    });
+
+    connection.on("call-ended", () => {
+      showNotice("Call ended", "info");
+      cleanupCall();
+    });
+
+    connection.on("ice-candidate", async ({ candidate }) => {
+      try {
+        if (pcRef.current && candidate) {
+          await pcRef.current.addIceCandidate(new RTCIceCandidate(candidate));
+        }
+      } catch {
+        // ignore stale ICE
+      }
     });
 
     connection.on("connect_error", (error) => {
@@ -222,16 +368,137 @@ export default function Chat() {
     return () => {
       connection.disconnect();
       clearTimeout(noticeTimerRef.current);
+      cleanupCall();
     };
-  }, [loadConversations, showNotice]);
+  }, [cleanupCall, loadConversations, showNotice]);
 
+  // WebRTC actions
+  const createPeerConnection = (peerId, localStream) => {
+    const pc = new RTCPeerConnection(RTC_CONFIG);
+    localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
+
+    pc.ontrack = (event) => {
+      const [remoteStream] = event.streams;
+      if (remoteStream) {
+        setCallState((prev) => ({ ...prev, remoteStream }));
+      }
+    };
+
+    pc.onicecandidate = (event) => {
+      if (event.candidate && socket) {
+        socket.emit("ice-candidate", { to: peerId, candidate: event.candidate });
+      }
+    };
+
+    pcRef.current = pc;
+    return pc;
+  };
+
+  const startCall = async (callType = "audio") => {
+    if (!socket || !selected || selected.isGroup || !selected.user?._id) return;
+    const peer = selected.user;
+    if (!onlineUsers.includes(peer._id)) {
+      showNotice(`${peer.name} is offline`, "error");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: callType === "video"
+      });
+      const pc = createPeerConnection(peer._id, stream);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+
+      setCallState({
+        ...IDLE_CALL,
+        status: "calling",
+        callType,
+        peerId: peer._id,
+        peerUser: peer,
+        localStream: stream
+      });
+
+      socket.emit("call-user", {
+        to: peer._id,
+        offer,
+        callType,
+        fromUser: { _id: user._id, name: user.name, avatar: user.avatar }
+      });
+    } catch {
+      showNotice("Could not access microphone/camera", "error");
+      cleanupCall();
+    }
+  };
+
+  const acceptCall = async () => {
+    const current = callStateRef.current;
+    if (!socket || current.status !== "incoming" || !current.offer) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: current.callType === "video"
+      });
+      const pc = createPeerConnection(current.peerId, stream);
+      await pc.setRemoteDescription(new RTCSessionDescription(current.offer));
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+
+      setCallState((prev) => ({
+        ...prev,
+        status: "connected",
+        localStream: stream,
+        duration: 0
+      }));
+
+      clearInterval(callTimerRef.current);
+      callTimerRef.current = setInterval(() => {
+        setCallState((prev) => ({ ...prev, duration: prev.duration + 1 }));
+      }, 1000);
+
+      socket.emit("call-accepted", { to: current.peerId, answer });
+    } catch {
+      showNotice("Could not access microphone/camera", "error");
+      socket.emit("call-rejected", { to: current.peerId });
+      cleanupCall();
+    }
+  };
+
+  const rejectCall = () => {
+    const peerId = callStateRef.current.peerId;
+    if (peerId && socket) socket.emit("call-rejected", { to: peerId });
+    cleanupCall();
+  };
+
+  const endCall = () => {
+    const peerId = callStateRef.current.peerId;
+    if (peerId && socket) socket.emit("call-ended", { to: peerId });
+    cleanupCall();
+  };
+
+  const toggleMute = () => {
+    const stream = callStateRef.current.localStream;
+    if (!stream) return;
+    const nextMuted = !callStateRef.current.muted;
+    stream.getAudioTracks().forEach((t) => (t.enabled = !nextMuted));
+    setCallState((prev) => ({ ...prev, muted: nextMuted }));
+  };
+
+  const toggleVideo = () => {
+    const stream = callStateRef.current.localStream;
+    if (!stream) return;
+    const nextOff = !callStateRef.current.videoOff;
+    stream.getVideoTracks().forEach((t) => (t.enabled = !nextOff));
+    setCallState((prev) => ({ ...prev, videoOff: nextOff }));
+  };
+
+  // Chat actions
   const openSelected = async (conversation) => {
     setSelected(conversation);
     setMessages([]);
     setMobileOpen(false);
     setTypingMap((current) => ({ ...current, [conversation._id]: false }));
-
-    // Clear unread badge immediately in UI
     setConversations((current) =>
       current.map((c) => (c._id === conversation._id ? { ...c, unreadCount: 0 } : c))
     );
@@ -250,19 +517,21 @@ export default function Chat() {
   const startChat = async (person) => {
     try {
       const { data } = await api.post(`/conversations/${person._id}`);
-      const other = data.participants.find((p) => p._id !== user._id);
-      const item = {
-        _id: data._id,
-        user: other,
-        lastMessage: null,
-        unreadCount: 0,
-        updatedAt: data.updatedAt
-      };
+      const item = { ...data, lastMessage: null, unreadCount: 0 };
       setConversations((current) => [item, ...current.filter((c) => c._id !== item._id)]);
       await openSelected(item);
     } catch (error) {
       showNotice(getError(error), "error");
     }
+  };
+
+  const handleGroupCreated = async (conversation) => {
+    setConversations((current) => [
+      conversation,
+      ...current.filter((c) => c._id !== conversation._id)
+    ]);
+    socket?.emit("group-created", { conversation });
+    await openSelected(conversation);
   };
 
   const searchUsers = async (query) => {
@@ -278,35 +547,62 @@ export default function Chat() {
     }
   };
 
-  const sendMessage = (text, replyTo = null) => {
+  const sendMessage = (text, replyTo = null, attachment = null) => {
     if (!socket || !selected) return;
-    socket.emit("send-message", { conversationId: selected._id, text, replyTo }, (result) => {
-      if (!result?.ok) showNotice(result?.error || "Message could not be sent", "error");
-    });
+    socket.emit(
+      "send-message",
+      { conversationId: selected._id, text, replyTo, attachment },
+      (result) => {
+        if (!result?.ok) showNotice(result?.error || "Message could not be sent", "error");
+      }
+    );
   };
 
   const reactMessage = (messageId, emoji) => {
-    if (!socket) return;
-    socket.emit("react-message", { messageId, emoji }, (result) => {
+    socket?.emit("react-message", { messageId, emoji }, (result) => {
       if (!result?.ok) showNotice(result?.error || "Could not react", "error");
     });
   };
 
   const editMessage = (messageId, text) => {
-    if (!socket) return;
-    socket.emit("edit-message", { messageId, text }, (result) => {
+    socket?.emit("edit-message", { messageId, text }, (result) => {
       if (!result?.ok) showNotice(result?.error || "Could not edit message", "error");
     });
   };
 
   const deleteMessage = (messageId) => {
-    if (!socket) return;
-    socket.emit("delete-message", { messageId }, (result) => {
+    socket?.emit("delete-message", { messageId }, (result) => {
       if (!result?.ok) showNotice(result?.error || "Could not delete message", "error");
     });
   };
 
+  const pinMessage = (messageId) => {
+    socket?.emit("pin-message", { messageId }, (result) => {
+      if (!result?.ok) showNotice(result?.error || "Could not pin message", "error");
+    });
+  };
+
+  const starMessage = (messageId) => {
+    socket?.emit("star-message", { messageId }, (result) => {
+      if (!result?.ok) showNotice(result?.error || "Could not star message", "error");
+    });
+  };
+
+  const clearChat = () => {
+    if (!selected || !window.confirm("Clear all messages in this chat for everyone?")) return;
+    socket?.emit("clear-chat", { conversationId: selected._id }, (result) => {
+      if (!result?.ok) showNotice(result?.error || "Could not clear chat", "error");
+      else showNotice("Chat history cleared", "info");
+    });
+  };
+
+  const jumpToMessage = (messageId) => {
+    const el = document.getElementById(`msg-${messageId}`);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+
   const handleLogout = () => {
+    cleanupCall();
     socket?.disconnect();
     logout();
   };
@@ -316,7 +612,7 @@ export default function Chat() {
       {notice && (
         <button
           onClick={() => setNotice(null)}
-          className={`fixed left-1/2 top-4 z-50 -translate-x-1/2 rounded-xl border px-4 py-2.5 text-sm shadow-2xl backdrop-blur-md transition ${
+          className={`fixed left-1/2 top-4 z-[80] -translate-x-1/2 rounded-xl border px-4 py-2.5 text-sm shadow-2xl backdrop-blur-md transition ${
             notice.type === "error"
               ? "border-rose-500/30 bg-rose-950/90 text-rose-200"
               : "border-emerald-500/30 bg-emerald-950/90 text-emerald-200"
@@ -326,6 +622,7 @@ export default function Chat() {
         </button>
       )}
 
+      {/* Left Sidebar */}
       <div className={`${mobileOpen ? "flex" : "hidden"} h-full w-full md:flex md:w-auto`}>
         <Sidebar
           user={user}
@@ -339,11 +636,15 @@ export default function Chat() {
           typingMap={typingMap}
           soundEnabled={soundEnabled}
           onToggleSound={() => setSoundEnabled((v) => !v)}
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+          onOpenNewGroup={() => setNewGroupOpen(true)}
           onOpenProfile={() => setProfileOpen(true)}
           onLogout={handleLogout}
         />
       </div>
 
+      {/* Main Chat Window */}
       <div className={`${mobileOpen ? "hidden" : "flex"} min-w-0 flex-1 md:flex`}>
         <ChatWindow
           user={user}
@@ -353,14 +654,38 @@ export default function Chat() {
           onReact={reactMessage}
           onEdit={editMessage}
           onDelete={deleteMessage}
+          onPin={pinMessage}
+          onStar={starMessage}
+          onStartCall={startCall}
+          onOpenImage={setLightboxAttachment}
+          onNotify={showNotice}
           socket={socket}
           onlineUsers={onlineUsers}
           typingUser={Boolean(selected && typingMap[selected._id])}
-          onOpenUserInfo={() => setUserInfoOpen(true)}
+          onToggleRightSidebar={() => setRightSidebarOpen((v) => !v)}
+          rightSidebarOpen={rightSidebarOpen}
           onBack={() => setMobileOpen(true)}
         />
       </div>
 
+      {/* Ping-Chat style Right Sidebar (Contact/Group Info + Shared Media/Files/Starred) */}
+      {rightSidebarOpen && selected && (
+        <div className="hidden lg:flex">
+          <RightSidebar
+            user={user}
+            conversation={selected}
+            messages={messages}
+            onlineUsers={onlineUsers}
+            onClose={() => setRightSidebarOpen(false)}
+            onOpenImage={setLightboxAttachment}
+            onClearChat={clearChat}
+            onStartCall={startCall}
+            onJumpToMessage={jumpToMessage}
+          />
+        </div>
+      )}
+
+      {/* Modals */}
       {profileOpen && (
         <ProfileModal
           user={user}
@@ -370,13 +695,27 @@ export default function Chat() {
         />
       )}
 
-      {userInfoOpen && selected?.user && (
-        <UserInfoModal
-          person={selected.user}
-          online={onlineUsers.includes(selected.user._id)}
-          onClose={() => setUserInfoOpen(false)}
+      {newGroupOpen && (
+        <CreateGroupModal
+          onClose={() => setNewGroupOpen(false)}
+          onCreated={handleGroupCreated}
+          onNotify={(msg) => showNotice(msg, "info")}
         />
       )}
+
+      <ImageLightbox
+        attachment={lightboxAttachment}
+        onClose={() => setLightboxAttachment(null)}
+      />
+
+      <CallModal
+        callState={callState}
+        onAccept={acceptCall}
+        onReject={rejectCall}
+        onEnd={endCall}
+        onToggleMute={toggleMute}
+        onToggleVideo={toggleVideo}
+      />
     </main>
   );
 }

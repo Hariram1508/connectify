@@ -98,6 +98,19 @@ export function formatLastSeen(dateStr) {
   })}`;
 }
 
+export function formatDuration(seconds = 0) {
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+export function formatFileSize(bytes = 0) {
+  if (!bytes) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export function isDifferentDay(a, b) {
   if (!a || !b) return true;
   const da = new Date(a);
@@ -120,6 +133,31 @@ export function groupReactions(reactions = []) {
   return [...map.values()];
 }
 
+export function getConversationName(conversation) {
+  if (!conversation) return "";
+  if (conversation.isGroup) return conversation.groupName || "Group";
+  return conversation.user?.name || "Unknown user";
+}
+
+export function getConversationPreview(message) {
+  if (!message) return "Start a conversation";
+  if (message.deletedForEveryone) return "This message was deleted";
+  if (message.text) return message.text;
+  if (message.attachment?.type === "image") return "📷 Photo";
+  if (message.attachment?.type === "audio") return "🎤 Voice message";
+  if (message.attachment?.type === "file") return `📎 ${message.attachment.name || "File"}`;
+  return "New message";
+}
+
+export function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error("Could not read file"));
+    reader.readAsDataURL(file);
+  });
+}
+
 export function getAvatarGradient(name = "") {
   const gradients = [
     "from-violet-500 to-indigo-600",
@@ -136,7 +174,6 @@ export function getAvatarGradient(name = "") {
   return gradients[Math.abs(hash) % gradients.length];
 }
 
-// Subtle Web Audio chime for incoming messages (no external audio file required)
 export function playMessageSound() {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -154,6 +191,6 @@ export function playMessageSound() {
     osc.start();
     osc.stop(ctx.currentTime + 0.22);
   } catch {
-    // Browser blocked autoplay before user interaction
+    // ignore autoplay restriction
   }
 }

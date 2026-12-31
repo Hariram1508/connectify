@@ -5,23 +5,39 @@ import {
   Check,
   CheckCheck,
   ChevronDown,
+  Download,
+  FileText,
   Info,
+  Loader2,
+  Mic,
+  Paperclip,
   Pencil,
+  Phone,
+  Pin,
   Reply,
   Search,
   Send,
   Smile,
   Sparkles,
+  Square,
+  Star,
   Trash2,
+  Users,
+  Video,
   X
 } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { api, getError } from "../services/api";
 import {
   EMOJI_LIST,
   QUICK_REACTIONS,
+  fileToDataUrl,
   formatDateSeparator,
+  formatDuration,
+  formatFileSize,
   formatLastSeen,
   formatTime,
+  getConversationName,
   groupReactions,
   isDifferentDay
 } from "../utils/chat";
@@ -35,10 +51,16 @@ export default function ChatWindow({
   onReact,
   onEdit,
   onDelete,
+  onPin,
+  onStar,
+  onStartCall,
+  onOpenImage,
+  onNotify,
   socket,
   onlineUsers,
   typingUser,
-  onOpenUserInfo,
+  onToggleRightSidebar,
+  rightSidebarOpen,
   onBack
 }) {
   const [text, setText] = useState("");
@@ -50,16 +72,23 @@ export default function ChatWindow({
   const [activeReactionMenu, setActiveReactionMenu] = useState(null);
   const [highlightedId, setHighlightedId] = useState(null);
   const [showScrollBtn, setShowScrollBtn] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
 
   const scrollContainerRef = useRef(null);
   const bottomRef = useRef(null);
   const textareaRef = useRef(null);
+  const fileInputRef = useRef(null);
   const typingTimeoutRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const recordTimerRef = useRef(null);
 
+  const isGroup = Boolean(conversation?.isGroup);
   const otherUser = conversation?.user;
-  const isOnline = onlineUsers.includes(otherUser?._id);
+  const isOnline = !isGroup && onlineUsers.includes(otherUser?._id);
 
-  // Reset composer state when switching conversations
   useEffect(() => {
     setReplyTo(null);
     setEditingMsg(null);
@@ -70,17 +99,29 @@ export default function ChatWindow({
     setActiveReactionMenu(null);
   }, [conversation?._id]);
 
-  // Auto-scroll when near bottom or sending a new message
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distanceFromBottom < 220 || messages.length <= 2) {
+    if (distanceFromBottom < 240 || messages.length <= 2) {
       bottomRef.current?.scrollIntoView({ behavior: "smooth" });
     }
   }, [messages, typingUser]);
 
-  // Track scroll position for scroll-to-bottom floating button
+  useEffect(() => {
+    return () => {
+      clearInterval(recordTimerRef.current);
+      if (mediaRecorderRef.current?.state === "recording") {
+        mediaRecorderRef.current.stop();
+      }
+    };
+  }, []);
+
+  const pinnedMessage = useMemo(
+    () => [...messages].reverse().find((m) => m.pinned && !m.deletedForEveryone),
+    [messages]
+  );
+
   const handleScroll = () => {
     const el = scrollContainerRef.current;
     if (!el) return;
@@ -114,6 +155,91 @@ export default function ChatWindow({
         typingTimeoutRef.current = setTimeout(() => emitTyping(false), 2500);
       }
     }
+  };
+
+  const handleFilePick = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !conversation) return;
+
+    if (file.size > 10 * 1024 * 1024) {
+      onNotify?.("File must be under 10 MB", "error");
+      return;
+    }
+
+    setUploading(true);
+    try {
+      const dataUrl = await fileToDataUrl(file);
+      const { data } = await api.post("/upload", {
+        dataUrl,
+        fileName: file.name,
+        mimeType: file.type
+      });
+      onSend(text.trim(), replyTo?._id || null, data);
+      setText("");
+      setReplyTo(null);
+    } catch (error) {
+      onNotify?.(getError(error), "error");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const startRecording = async () => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      onNotify?.("Voice recording is not supported in this browser", "error");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) audioChunksRef.current.push(e.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        clearInterval(recordTimerRef.current);
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        if (blob.size < 400 || !mediaRecorderRef.current?.shouldSend) return;
+
+        setUploading(true);
+        try {
+          const dataUrl = await fileToDataUrl(blob);
+          const { data } = await api.post("/upload", {
+            dataUrl,
+            fileName: `voice-note-${Date.now()}.webm`,
+            mimeType: blob.type || "audio/webm"
+          });
+          onSend("", replyTo?._id || null, data);
+          setReplyTo(null);
+        } catch (error) {
+          onNotify?.(getError(error), "error");
+        } finally {
+          setUploading(false);
+        }
+      };
+
+      recorder.shouldSend = true;
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecordSeconds(0);
+      setRecording(true);
+      recordTimerRef.current = setInterval(() => setRecordSeconds((s) => s + 1), 1000);
+    } catch {
+      onNotify?.("Microphone permission denied", "error");
+    }
+  };
+
+  const stopRecording = (shouldSend = true) => {
+    const recorder = mediaRecorderRef.current;
+    if (!recorder || recorder.state !== "recording") return;
+    recorder.shouldSend = shouldSend;
+    recorder.stop();
+    setRecording(false);
+    clearInterval(recordTimerRef.current);
   };
 
   const handleStartEdit = (msg) => {
@@ -151,7 +277,7 @@ export default function ChatWindow({
       return;
     }
 
-    onSend(clean, replyTo?._id || null);
+    onSend(clean, replyTo?._id || null, null);
     setText("");
     setReplyTo(null);
     setShowEmoji(false);
@@ -178,7 +304,12 @@ export default function ChatWindow({
   const visibleMessages = useMemo(() => {
     if (!searchQuery.trim()) return messages;
     const q = searchQuery.toLowerCase();
-    return messages.filter((m) => !m.deletedForEveryone && m.text.toLowerCase().includes(q));
+    return messages.filter(
+      (m) =>
+        !m.deletedForEveryone &&
+        (m.text.toLowerCase().includes(q) ||
+          m.attachment?.name?.toLowerCase().includes(q))
+    );
   }, [messages, searchQuery]);
 
   if (!conversation) {
@@ -189,13 +320,14 @@ export default function ChatWindow({
         </div>
         <h2 className="text-2xl font-bold tracking-tight text-white">Connectify Web</h2>
         <p className="mt-2 max-w-sm text-sm leading-6 text-slate-400">
-          Pick a conversation from the sidebar or search for someone to start messaging with read receipts, reactions, replies & more.
+          Select a chat or create a group to start messaging with voice notes, media sharing, WebRTC calls, read receipts & reactions.
         </p>
         <div className="mt-6 flex flex-wrap justify-center gap-2 text-[11px] text-slate-500">
-          <span className="rounded-full border border-white/10 bg-white/[0.03] px-3 py-1">Real-time Socket.IO</span>
-          <span className="rounded-full border border-white/10 bg-white/[0.03] px-3 py-1">Read Receipts</span>
-          <span className="rounded-full border border-white/10 bg-white/[0.03] px-3 py-1">Replies & Reactions</span>
-          <span className="rounded-full border border-white/10 bg-white/[0.03] px-3 py-1">Edit & Delete</span>
+          <span className="rounded-full border border-white/10 bg-white/[0.03] px-3 py-1">Group Chats</span>
+          <span className="rounded-full border border-white/10 bg-white/[0.03] px-3 py-1">WebRTC Calls</span>
+          <span className="rounded-full border border-white/10 bg-white/[0.03] px-3 py-1">Photos & Files</span>
+          <span className="rounded-full border border-white/10 bg-white/[0.03] px-3 py-1">Voice Notes</span>
+          <span className="rounded-full border border-white/10 bg-white/[0.03] px-3 py-1">Pin & Star</span>
         </div>
       </div>
     );
@@ -204,7 +336,7 @@ export default function ChatWindow({
   return (
     <section className="chat-wallpaper relative flex min-w-0 flex-1 flex-col">
       {/* Header */}
-      <header className="z-10 flex items-center gap-3 border-b border-white/10 bg-panel/85 px-4 py-3.5 backdrop-blur-md md:px-6">
+      <header className="z-10 flex items-center gap-3 border-b border-white/10 bg-panel/85 px-4 py-3 backdrop-blur-md md:px-5">
         <button
           onClick={onBack}
           className="rounded-lg p-2 text-slate-400 hover:bg-white/5 hover:text-white md:hidden"
@@ -213,42 +345,108 @@ export default function ChatWindow({
         </button>
 
         <button
-          onClick={onOpenUserInfo}
+          onClick={onToggleRightSidebar}
           className="flex min-w-0 flex-1 items-center gap-3 text-left"
         >
-          <Avatar user={otherUser} online={isOnline} />
+          {isGroup ? (
+            <div className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-gradient-to-br from-violet-500 to-fuchsia-600 text-white ring-1 ring-white/10">
+              <Users size={18} />
+            </div>
+          ) : (
+            <Avatar user={otherUser} online={isOnline} />
+          )}
           <div className="min-w-0">
-            <p className="truncate font-semibold text-white">{otherUser?.name}</p>
-            <p className={`truncate text-xs ${typingUser ? "font-medium text-emerald-400" : isOnline ? "text-emerald-400/90" : "text-slate-400"}`}>
+            <p className="truncate font-semibold text-white">
+              {getConversationName(conversation)}
+            </p>
+            <p
+              className={`truncate text-xs ${
+                typingUser
+                  ? "font-medium text-emerald-400"
+                  : isOnline
+                    ? "text-emerald-400/90"
+                    : "text-slate-400"
+              }`}
+            >
               {typingUser
                 ? "typing..."
-                : isOnline
-                  ? "Online"
-                  : formatLastSeen(otherUser?.lastSeen)}
+                : isGroup
+                  ? `${conversation.participants?.length || 0} members`
+                  : isOnline
+                    ? "Online"
+                    : formatLastSeen(otherUser?.lastSeen)}
             </p>
           </div>
         </button>
 
         <div className="flex items-center gap-1">
+          {!isGroup && (
+            <>
+              <button
+                onClick={() => onStartCall("audio")}
+                title="Audio call"
+                className="rounded-lg p-2 text-slate-400 transition hover:bg-emerald-500/15 hover:text-emerald-300"
+              >
+                <Phone size={18} />
+              </button>
+              <button
+                onClick={() => onStartCall("video")}
+                title="Video call"
+                className="rounded-lg p-2 text-slate-400 transition hover:bg-sky-500/15 hover:text-sky-300"
+              >
+                <Video size={18} />
+              </button>
+            </>
+          )}
           <button
             onClick={() => {
               setSearchOpen((v) => !v);
               setSearchQuery("");
             }}
             title="Search in chat"
-            className={`rounded-lg p-2 transition ${searchOpen ? "bg-violet-500/20 text-violet-300" : "text-slate-400 hover:bg-white/5 hover:text-white"}`}
+            className={`rounded-lg p-2 transition ${
+              searchOpen
+                ? "bg-violet-500/20 text-violet-300"
+                : "text-slate-400 hover:bg-white/5 hover:text-white"
+            }`}
           >
             <Search size={18} />
           </button>
           <button
-            onClick={onOpenUserInfo}
-            title="Contact info"
-            className="rounded-lg p-2 text-slate-400 transition hover:bg-white/5 hover:text-white"
+            onClick={onToggleRightSidebar}
+            title="Chat info & shared media"
+            className={`rounded-lg p-2 transition ${
+              rightSidebarOpen
+                ? "bg-violet-500/20 text-violet-300"
+                : "text-slate-400 hover:bg-white/5 hover:text-white"
+            }`}
           >
             <Info size={18} />
           </button>
         </div>
       </header>
+
+      {/* Pinned message banner */}
+      {pinnedMessage && (
+        <div className="flex items-center gap-2.5 border-b border-white/10 bg-panel/80 px-4 py-2 text-xs backdrop-blur-sm md:px-6">
+          <Pin size={13} className="shrink-0 text-violet-400" />
+          <button
+            onClick={() => jumpToMessage(pinnedMessage._id)}
+            className="min-w-0 flex-1 truncate text-left text-slate-200 hover:text-white"
+          >
+            <span className="mr-1.5 font-semibold text-violet-300">Pinned:</span>
+            {pinnedMessage.text ||
+              (pinnedMessage.attachment ? `📎 ${pinnedMessage.attachment.name || pinnedMessage.attachment.type}` : "")}
+          </button>
+          <button
+            onClick={() => onPin(pinnedMessage._id)}
+            className="rounded p-1 text-slate-400 hover:bg-white/5 hover:text-white"
+            title="Unpin"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
 
       {/* In-chat search bar */}
       {searchOpen && (
@@ -258,7 +456,7 @@ export default function ChatWindow({
             autoFocus
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search messages in this chat..."
+            placeholder="Search messages or filenames..."
             className="min-w-0 flex-1 bg-transparent text-sm text-white outline-none placeholder:text-slate-500"
           />
           {searchQuery && (
@@ -284,7 +482,9 @@ export default function ChatWindow({
         className="scrollbar-thin flex-1 overflow-y-auto px-3 py-5 md:px-7"
       >
         <div className="mx-auto mb-6 max-w-sm rounded-2xl border border-white/5 bg-panel/70 px-4 py-2.5 text-center text-[11px] text-slate-400 backdrop-blur-sm">
-          Messages with <span className="font-semibold text-slate-200">{otherUser?.name}</span> are delivered in real time.
+          {isGroup
+            ? `Welcome to ${conversation.groupName}.`
+            : `Messages with ${otherUser?.name} are delivered in real time.`}
         </div>
 
         {visibleMessages.map((message, idx) => {
@@ -295,6 +495,7 @@ export default function ChatWindow({
           const showDate = !prev || isDifferentDay(prev.createdAt, message.createdAt);
           const isGrouped = !showDate && prevSenderId === senderId;
           const isSeenByOther = message.seenBy?.some((id) => id !== user._id);
+          const isStarred = message.starredBy?.some((id) => id === user._id || id?._id === user._id);
           const groupedReactions = groupReactions(message.reactions);
 
           return (
@@ -309,9 +510,15 @@ export default function ChatWindow({
 
               <div
                 id={`msg-${message._id}`}
-                className={`animate-msg-in group flex ${isMine ? "justify-end" : "justify-start"} ${isGrouped ? "mt-1" : "mt-3.5"}`}
+                className={`animate-msg-in group flex ${isMine ? "justify-end" : "justify-start"} ${
+                  isGrouped ? "mt-1" : "mt-3.5"
+                }`}
               >
-                <div className={`relative max-w-[85%] md:max-w-[68%] ${isMine ? "items-end" : "items-start"} flex flex-col`}>
+                <div
+                  className={`relative flex max-w-[85%] flex-col md:max-w-[68%] ${
+                    isMine ? "items-end" : "items-start"
+                  }`}
+                >
                   {/* Hover action toolbar */}
                   {!message.deletedForEveryone && (
                     <div
@@ -320,7 +527,7 @@ export default function ChatWindow({
                         activeReactionMenu === message._id ? "!flex" : ""
                       } ${isMine ? "right-0" : "left-0"}`}
                     >
-                      {QUICK_REACTIONS.slice(0, 4).map((emoji) => (
+                      {QUICK_REACTIONS.slice(0, 3).map((emoji) => (
                         <button
                           key={emoji}
                           onClick={() => {
@@ -357,15 +564,35 @@ export default function ChatWindow({
                       >
                         <Reply size={13} />
                       </button>
+                      <button
+                        onClick={() => onPin(message._id)}
+                        className={`grid h-6 w-6 place-items-center rounded-full hover:bg-white/10 ${
+                          message.pinned ? "text-violet-400" : "text-slate-400 hover:text-white"
+                        }`}
+                        title={message.pinned ? "Unpin" : "Pin"}
+                      >
+                        <Pin size={12} />
+                      </button>
+                      <button
+                        onClick={() => onStar(message._id)}
+                        className={`grid h-6 w-6 place-items-center rounded-full hover:bg-white/10 ${
+                          isStarred ? "text-amber-400" : "text-slate-400 hover:text-white"
+                        }`}
+                        title={isStarred ? "Unstar" : "Star"}
+                      >
+                        <Star size={12} fill={isStarred ? "currentColor" : "none"} />
+                      </button>
                       {isMine && (
                         <>
-                          <button
-                            onClick={() => handleStartEdit(message)}
-                            className="grid h-6 w-6 place-items-center rounded-full text-slate-400 hover:bg-white/10 hover:text-white"
-                            title="Edit"
-                          >
-                            <Pencil size={12} />
-                          </button>
+                          {message.text && (
+                            <button
+                              onClick={() => handleStartEdit(message)}
+                              className="grid h-6 w-6 place-items-center rounded-full text-slate-400 hover:bg-white/10 hover:text-white"
+                              title="Edit"
+                            >
+                              <Pencil size={12} />
+                            </button>
+                          )}
                           <button
                             onClick={() => handleDelete(message)}
                             className="grid h-6 w-6 place-items-center rounded-full text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
@@ -378,11 +605,13 @@ export default function ChatWindow({
                     </div>
                   )}
 
-                  {/* Extra reaction picker popup */}
+                  {/* Extra reaction picker */}
                   {activeReactionMenu === message._id && (
                     <div
                       onClick={(e) => e.stopPropagation()}
-                      className={`absolute -top-[72px] z-30 flex items-center gap-1 rounded-full border border-white/10 bg-[#17233b] px-2 py-1 shadow-2xl ${isMine ? "right-0" : "left-0"}`}
+                      className={`absolute -top-[72px] z-30 flex items-center gap-1 rounded-full border border-white/10 bg-[#17233b] px-2 py-1 shadow-2xl ${
+                        isMine ? "right-0" : "left-0"
+                      }`}
                     >
                       {QUICK_REACTIONS.map((emoji) => (
                         <button
@@ -411,7 +640,14 @@ export default function ChatWindow({
                           : "rounded-bl-sm border border-white/10 bg-panel text-slate-100"
                     }`}
                   >
-                    {/* Quoted reply block */}
+                    {/* Group sender label */}
+                    {isGroup && !isMine && !isGrouped && !message.deletedForEveryone && (
+                      <p className="mb-1 text-[11px] font-semibold text-violet-300">
+                        {message.sender?.name || "Member"}
+                      </p>
+                    )}
+
+                    {/* Quoted reply */}
                     {message.replyTo && !message.deletedForEveryone && (
                       <button
                         type="button"
@@ -427,10 +663,56 @@ export default function ChatWindow({
                             ? "You"
                             : message.replyTo.sender?.name || "Message"}
                         </p>
-                        <p className={`truncate ${message.replyTo.deletedForEveryone ? "italic opacity-70" : "opacity-85"}`}>
-                          {message.replyTo.text}
+                        <p className="truncate opacity-85">
+                          {message.replyTo.text ||
+                            (message.replyTo.attachment
+                              ? `📎 ${message.replyTo.attachment.name || message.replyTo.attachment.type}`
+                              : "")}
                         </p>
                       </button>
+                    )}
+
+                    {/* Attachments */}
+                    {!message.deletedForEveryone && message.attachment?.type === "image" && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenImage(message.attachment)}
+                        className="mb-1.5 block overflow-hidden rounded-xl"
+                      >
+                        <img
+                          src={message.attachment.url}
+                          alt={message.attachment.name || "Photo"}
+                          className="max-h-72 max-w-[260px] rounded-xl object-cover transition hover:opacity-90 sm:max-w-[320px]"
+                        />
+                      </button>
+                    )}
+
+                    {!message.deletedForEveryone && message.attachment?.type === "audio" && (
+                      <div className="mb-1 min-w-[220px]">
+                        <audio controls src={message.attachment.url} className="h-9 w-full" />
+                      </div>
+                    )}
+
+                    {!message.deletedForEveryone && message.attachment?.type === "file" && (
+                      <a
+                        href={message.attachment.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className={`mb-1.5 flex items-center gap-2.5 rounded-xl px-3 py-2 transition ${
+                          isMine ? "bg-black/20 hover:bg-black/30" : "bg-ink/70 hover:bg-ink"
+                        }`}
+                      >
+                        <FileText size={20} className="shrink-0" />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-xs font-medium">
+                            {message.attachment.name || "Document"}
+                          </p>
+                          <p className="text-[10px] opacity-75">
+                            {formatFileSize(message.attachment.size)}
+                          </p>
+                        </div>
+                        <Download size={14} className="shrink-0 opacity-80" />
+                      </a>
                     )}
 
                     {/* Message text */}
@@ -440,12 +722,14 @@ export default function ChatWindow({
                         <span>This message was deleted</span>
                       </p>
                     ) : (
-                      <p className="whitespace-pre-wrap break-words text-[14px] leading-[1.48]">
-                        {message.text}
-                      </p>
+                      message.text && (
+                        <p className="whitespace-pre-wrap break-words text-[14px] leading-[1.48]">
+                          {message.text}
+                        </p>
+                      )
                     )}
 
-                    {/* Timestamp & read receipt */}
+                    {/* Meta row */}
                     <div
                       className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${
                         isMine && !message.deletedForEveryone
@@ -453,6 +737,12 @@ export default function ChatWindow({
                           : "text-slate-500"
                       }`}
                     >
+                      {message.pinned && !message.deletedForEveryone && (
+                        <Pin size={10} className="opacity-80" />
+                      )}
+                      {isStarred && !message.deletedForEveryone && (
+                        <Star size={10} fill="currentColor" className="text-amber-300" />
+                      )}
                       {message.edited && !message.deletedForEveryone && (
                         <span className="italic opacity-80">edited</span>
                       )}
@@ -467,7 +757,7 @@ export default function ChatWindow({
                     </div>
                   </div>
 
-                  {/* Reaction pills below bubble */}
+                  {/* Reactions */}
                   {groupedReactions.length > 0 && (
                     <div className={`mt-1 flex flex-wrap gap-1 ${isMine ? "justify-end" : "justify-start"}`}>
                       {groupedReactions.map((r) => {
@@ -501,7 +791,6 @@ export default function ChatWindow({
           </p>
         )}
 
-        {/* Animated typing indicator */}
         {typingUser && (
           <div className="mt-3 flex justify-start">
             <div className="flex items-center gap-1.5 rounded-2xl rounded-bl-sm border border-white/10 bg-panel px-4 py-3 shadow-md">
@@ -515,7 +804,7 @@ export default function ChatWindow({
         <div ref={bottomRef} />
       </div>
 
-      {/* Scroll to bottom floating button */}
+      {/* Scroll to bottom */}
       {showScrollBtn && (
         <button
           onClick={scrollToBottom}
@@ -528,7 +817,6 @@ export default function ChatWindow({
 
       {/* Composer */}
       <div className="relative border-t border-white/10 bg-panel/85 px-3 py-3 backdrop-blur-md md:px-5">
-        {/* Emoji picker popover */}
         {showEmoji && (
           <div className="absolute bottom-[calc(100%+8px)] left-3 z-30 w-72 rounded-2xl border border-white/10 bg-[#152036] p-3 shadow-2xl md:left-5">
             <div className="mb-2 flex items-center justify-between px-1">
@@ -552,7 +840,6 @@ export default function ChatWindow({
           </div>
         )}
 
-        {/* Reply / Edit preview bar */}
         {(replyTo || editingMsg) && (
           <div className="mb-2.5 flex items-center gap-3 rounded-xl border-l-4 border-violet-500 bg-ink/80 px-3.5 py-2">
             <div className="min-w-0 flex-1">
@@ -562,7 +849,9 @@ export default function ChatWindow({
                   : `Replying to ${replyTo.sender?._id === user._id ? "yourself" : replyTo.sender?.name || otherUser?.name}`}
               </p>
               <p className="truncate text-xs text-slate-400">
-                {editingMsg ? editingMsg.text : replyTo.text}
+                {editingMsg
+                  ? editingMsg.text
+                  : replyTo.text || (replyTo.attachment ? `📎 ${replyTo.attachment.name || replyTo.attachment.type}` : "")}
               </p>
             </div>
             <button
@@ -575,40 +864,95 @@ export default function ChatWindow({
           </div>
         )}
 
-        <form onSubmit={submit} className="flex items-end gap-2">
-          <button
-            type="button"
-            onClick={() => setShowEmoji((v) => !v)}
-            title="Emoji"
-            className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl transition ${
-              showEmoji ? "bg-violet-500/20 text-violet-300" : "text-slate-400 hover:bg-white/5 hover:text-white"
-            }`}
-          >
-            <Smile size={21} />
-          </button>
+        <input
+          ref={fileInputRef}
+          type="file"
+          className="hidden"
+          accept="image/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.txt,.zip"
+          onChange={handleFilePick}
+        />
 
-          <div className="flex min-w-0 flex-1 items-end rounded-2xl border border-white/10 bg-ink px-3.5 py-2 focus-within:border-violet-500/70">
-            <textarea
-              ref={textareaRef}
-              value={text}
-              onChange={(e) => updateText(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder={editingMsg ? "Update your message..." : "Type a message..."}
-              maxLength={4000}
-              rows={1}
-              className="scrollbar-thin max-h-32 min-h-[24px] w-full resize-none bg-transparent text-sm leading-6 text-white outline-none placeholder:text-slate-500"
-            />
+        {recording ? (
+          <div className="flex items-center gap-3 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5">
+            <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-rose-500" />
+            <span className="text-sm font-medium text-rose-200">
+              Recording voice note… {formatDuration(recordSeconds)}
+            </span>
+            <div className="ml-auto flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => stopRecording(false)}
+                className="rounded-lg px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/10"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => stopRecording(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-500"
+              >
+                <Square size={11} fill="currentColor" /> Send
+              </button>
+            </div>
           </div>
+        ) : (
+          <form onSubmit={submit} className="flex items-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowEmoji((v) => !v)}
+              title="Emoji"
+              className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl transition ${
+                showEmoji ? "bg-violet-500/20 text-violet-300" : "text-slate-400 hover:bg-white/5 hover:text-white"
+              }`}
+            >
+              <Smile size={20} />
+            </button>
 
-          <button
-            type="submit"
-            disabled={!text.trim()}
-            className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-violet-500 to-indigo-600 text-white shadow-lg shadow-violet-950/50 transition hover:brightness-110"
-            title={editingMsg ? "Save edit" : "Send message"}
-          >
-            {editingMsg ? <Check size={19} /> : <Send size={18} />}
-          </button>
-        </form>
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => fileInputRef.current?.click()}
+              title="Attach image or file"
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-xl text-slate-400 transition hover:bg-white/5 hover:text-white"
+            >
+              {uploading ? <Loader2 size={18} className="animate-spin text-violet-400" /> : <Paperclip size={19} />}
+            </button>
+
+            <div className="flex min-w-0 flex-1 items-end rounded-2xl border border-white/10 bg-ink px-3.5 py-2 focus-within:border-violet-500/70">
+              <textarea
+                ref={textareaRef}
+                value={text}
+                onChange={(e) => updateText(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder={editingMsg ? "Update your message..." : "Type a message..."}
+                maxLength={4000}
+                rows={1}
+                className="scrollbar-thin max-h-32 min-h-[24px] w-full resize-none bg-transparent text-sm leading-6 text-white outline-none placeholder:text-slate-500"
+              />
+            </div>
+
+            {text.trim() || editingMsg ? (
+              <button
+                type="submit"
+                disabled={!text.trim()}
+                className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-violet-500 to-indigo-600 text-white shadow-lg shadow-violet-950/50 transition hover:brightness-110"
+                title={editingMsg ? "Save edit" : "Send message"}
+              >
+                {editingMsg ? <Check size={19} /> : <Send size={17} />}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={startRecording}
+                title="Record voice note"
+                className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-violet-500 to-indigo-600 text-white shadow-lg shadow-violet-950/50 transition hover:brightness-110"
+              >
+                <Mic size={18} />
+              </button>
+            )}
+          </form>
+        )}
       </div>
     </section>
   );

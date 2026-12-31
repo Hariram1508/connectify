@@ -35,7 +35,6 @@ export function configureSocket(io) {
     }
     onlineUsers.get(userId).add(socket.id);
 
-    // Join personal room for notifications & sidebar updates
     socket.join(`user:${userId}`);
     emitOnlineUsers();
 
@@ -48,14 +47,18 @@ export function configureSocket(io) {
       if (allowed) socket.join(conversationId);
     });
 
-    socket.on("send-message", async ({ conversationId, text, replyTo }, callback) => {
+    socket.on("send-message", async ({ conversationId, text = "", attachment = null, replyTo = null }, callback) => {
       try {
         if (!mongoose.isValidObjectId(conversationId))
           throw new Error("Invalid conversation");
 
-        const cleanText = text?.trim();
-        if (!cleanText || cleanText.length > 4000)
-          throw new Error("Message must be 1–4000 characters");
+        const cleanText = (text || "").trim();
+        const hasAttachment = attachment && typeof attachment.url === "string" && attachment.url.length > 0;
+
+        if (!cleanText && !hasAttachment)
+          throw new Error("Message cannot be empty");
+        if (cleanText.length > 4000)
+          throw new Error("Message must be under 4000 characters");
 
         const conversation = await Conversation.findOne({
           _id: conversationId,
@@ -72,10 +75,21 @@ export function configureSocket(io) {
           if (replyExists) validReplyId = replyTo;
         }
 
+        const safeAttachment = hasAttachment
+          ? {
+              url: attachment.url,
+              type: ["image", "audio", "file"].includes(attachment.type) ? attachment.type : "file",
+              name: String(attachment.name || "").slice(0, 120),
+              mimeType: String(attachment.mimeType || "").slice(0, 100),
+              size: Number(attachment.size) || 0
+            }
+          : null;
+
         const message = await Message.create({
           conversation: conversationId,
           sender: userId,
           text: cleanText,
+          attachment: safeAttachment,
           replyTo: validReplyId,
           seenBy: [userId]
         });
@@ -86,10 +100,8 @@ export function configureSocket(io) {
 
         const populated = await Message.findById(message._id).populate(messagePopulate);
 
-        // Emit to everyone currently inside the conversation room
         io.to(conversationId).emit("new-message", populated);
 
-        // Emit to every participant's personal room so sidebar & unread badges update even when not viewing that chat
         conversation.participants.forEach((participantId) => {
           io.to(`user:${participantId.toString()}`).emit("conversation-updated", {
             conversationId,
@@ -155,7 +167,6 @@ export function configureSocket(io) {
         if (existingIndex >= 0) {
           message.reactions.splice(existingIndex, 1);
         } else {
-          // One active reaction per user per message (replaces previous)
           message.reactions = message.reactions.filter((r) => r.user.toString() !== userId);
           message.reactions.push({ user: userId, emoji });
         }
@@ -215,8 +226,10 @@ export function configureSocket(io) {
           throw new Error("You can only delete your own messages");
 
         message.text = "This message was deleted";
+        message.attachment = null;
         message.deletedForEveryone = true;
         message.reactions = [];
+        message.pinned = false;
         message.edited = false;
         await message.save();
 
@@ -239,6 +252,96 @@ export function configureSocket(io) {
       }
     });
 
+    socket.on("pin-message", async ({ messageId }, callback) => {
+      try {
+        if (!mongoose.isValidObjectId(messageId)) throw new Error("Invalid message");
+        const message = await Message.findById(messageId);
+        if (!message || message.deletedForEveryone) throw new Error("Message not found");
+
+        const allowed = await Conversation.exists({
+          _id: message.conversation,
+          participants: userId
+        });
+        if (!allowed) throw new Error("Not authorized");
+
+        message.pinned = !message.pinned;
+        await message.save();
+
+        const populated = await Message.findById(message._id).populate(messagePopulate);
+        io.to(message.conversation.toString()).emit("message-updated", populated);
+        callback?.({ ok: true, message: populated });
+      } catch (error) {
+        callback?.({ ok: false, error: error.message });
+      }
+    });
+
+    socket.on("star-message", async ({ messageId }, callback) => {
+      try {
+        if (!mongoose.isValidObjectId(messageId)) throw new Error("Invalid message");
+        const message = await Message.findById(messageId);
+        if (!message || message.deletedForEveryone) throw new Error("Message not found");
+
+        const allowed = await Conversation.exists({
+          _id: message.conversation,
+          participants: userId
+        });
+        if (!allowed) throw new Error("Not authorized");
+
+        const alreadyStarred = message.starredBy.some((id) => id.toString() === userId);
+        if (alreadyStarred) {
+          message.starredBy = message.starredBy.filter((id) => id.toString() !== userId);
+        } else {
+          message.starredBy.push(userId);
+        }
+        await message.save();
+
+        const populated = await Message.findById(message._id).populate(messagePopulate);
+        socket.emit("message-updated", populated);
+        callback?.({ ok: true, message: populated });
+      } catch (error) {
+        callback?.({ ok: false, error: error.message });
+      }
+    });
+
+    socket.on("clear-chat", async ({ conversationId }, callback) => {
+      try {
+        if (!mongoose.isValidObjectId(conversationId)) throw new Error("Invalid conversation");
+        const conversation = await Conversation.findOne({
+          _id: conversationId,
+          participants: userId
+        });
+        if (!conversation) throw new Error("Conversation not found");
+
+        await Message.deleteMany({ conversation: conversationId });
+        conversation.lastMessage = null;
+        await conversation.save();
+
+        io.to(conversationId).emit("chat-cleared", { conversationId });
+        conversation.participants.forEach((participantId) => {
+          io.to(`user:${participantId.toString()}`).emit("chat-cleared", { conversationId });
+        });
+        callback?.({ ok: true });
+      } catch (error) {
+        callback?.({ ok: false, error: error.message });
+      }
+    });
+
+    socket.on("group-created", ({ conversation }) => {
+      if (!conversation?.participants) return;
+      conversation.participants.forEach((p) => {
+        const pid = typeof p === "string" ? p : p._id;
+        if (pid) io.to(`user:${pid}`).emit("group-added", conversation);
+      });
+    });
+
+    socket.on("group-updated", ({ conversation }) => {
+      if (!conversation?.participants) return;
+      conversation.participants.forEach((p) => {
+        const pid = typeof p === "string" ? p : p._id;
+        if (pid) io.to(`user:${pid}`).emit("group-updated", conversation);
+      });
+    });
+
     socket.on("typing", async ({ conversationId, isTyping }) => {
       if (!mongoose.isValidObjectId(conversationId)) return;
       const conversation = await Conversation.findOne({
@@ -255,6 +358,42 @@ export function configureSocket(io) {
           io.to(`user:${pid}`).emit("typing", payload);
         }
       });
+    });
+
+    // ---------------- WebRTC Audio / Video Call Signaling ----------------
+    socket.on("call-user", ({ to, offer, callType, fromUser }) => {
+      if (!to || !offer) return;
+      io.to(`user:${to}`).emit("incoming-call", {
+        from: userId,
+        fromUser,
+        offer,
+        callType: callType === "video" ? "video" : "audio"
+      });
+    });
+
+    socket.on("call-accepted", ({ to, answer }) => {
+      if (!to || !answer) return;
+      io.to(`user:${to}`).emit("call-accepted", { from: userId, answer });
+    });
+
+    socket.on("call-rejected", ({ to }) => {
+      if (!to) return;
+      io.to(`user:${to}`).emit("call-rejected", { from: userId });
+    });
+
+    socket.on("call-ended", ({ to }) => {
+      if (!to) return;
+      io.to(`user:${to}`).emit("call-ended", { from: userId });
+    });
+
+    socket.on("ice-candidate", ({ to, candidate }) => {
+      if (!to || !candidate) return;
+      io.to(`user:${to}`).emit("ice-candidate", { from: userId, candidate });
+    });
+
+    socket.on("call-toggle-video", ({ to, enabled }) => {
+      if (!to) return;
+      io.to(`user:${to}`).emit("call-toggle-video", { from: userId, enabled: Boolean(enabled) });
     });
 
     socket.on("disconnect", async () => {
