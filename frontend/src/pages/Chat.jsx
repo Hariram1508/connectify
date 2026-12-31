@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { io } from "socket.io-client";
+import AIAssistantModal from "../components/AIAssistantModal";
 import CallModal from "../components/CallModal";
 import ChatWindow from "../components/ChatWindow";
 import CreateGroupModal from "../components/CreateGroupModal";
@@ -45,6 +46,7 @@ export default function Chat() {
   const [notice, setNotice] = useState(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const [newGroupOpen, setNewGroupOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [lightboxAttachment, setLightboxAttachment] = useState(null);
   const [callState, setCallState] = useState(IDLE_CALL);
 
@@ -641,6 +643,7 @@ export default function Chat() {
             theme={theme}
             onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
             onOpenNewGroup={() => setNewGroupOpen(true)}
+            onOpenAI={() => setAiOpen(true)}
             onOpenProfile={() => setProfileOpen(true)}
             onLogout={handleLogout}
           />
@@ -705,6 +708,8 @@ export default function Chat() {
           onNotify={(msg) => showNotice(msg, "info")}
         />
       )}
+
+      {aiOpen && <AIAssistantModal onClose={() => setAiOpen(false)} />}
 
       <ImageLightbox
         attachment={lightboxAttachment}

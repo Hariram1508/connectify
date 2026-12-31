@@ -9,6 +9,7 @@ import {
   updateGroup
 } from "../controllers/chatController.js";
 import { uploadFile } from "../controllers/uploadController.js";
+import { chatWithAI } from "../controllers/aiController.js";
 import { protect } from "../middleware/auth.js";
 
 const router = Router();
@@ -20,5 +21,6 @@ router.delete("/conversations/:conversationId/messages", protect, clearChat);
 router.get("/messages/:conversationId", protect, getMessages);
 router.post("/messages/:conversationId/seen", protect, markSeen);
 router.post("/upload", protect, uploadFile);
+router.post("/ai/chat", protect, chatWithAI);
 
 export default router;

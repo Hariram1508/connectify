@@ -6,6 +6,7 @@ import {
   Moon,
   Search,
   Settings,
+  Sparkles,
   Sun,
   Users,
   Volume2,
@@ -35,6 +36,7 @@ export default function Sidebar({
   theme,
   onToggleTheme,
   onOpenNewGroup,
+  onOpenAI,
   onOpenProfile,
   onLogout
 }) {
@@ -90,6 +92,13 @@ export default function Sidebar({
           </div>
         </div>
         <div className="flex items-center gap-0.5">
+          <button
+            onClick={onOpenAI}
+            title="Connectify AI Assistant"
+            className="rounded-lg p-2 text-violet-400 transition hover:bg-violet-500/15 hover:text-violet-300"
+          >
+            <Sparkles size={17} />
+          </button>
           <button
             onClick={onOpenNewGroup}
             title="New group chat"
