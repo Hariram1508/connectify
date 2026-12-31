@@ -608,7 +608,7 @@ export default function Chat() {
   };
 
   return (
-    <main className="flex h-screen overflow-hidden bg-ink">
+    <main className="ping-bg fixed inset-0 overflow-hidden sm:p-4 md:px-[5%] lg:px-[7%] xl:px-[10%] sm:py-4 lg:py-[3%]">
       {notice && (
         <button
           onClick={() => setNotice(null)}
@@ -622,68 +622,71 @@ export default function Chat() {
         </button>
       )}
 
-      {/* Left Sidebar */}
-      <div className={`${mobileOpen ? "flex" : "hidden"} h-full w-full md:flex md:w-auto`}>
-        <Sidebar
-          user={user}
-          conversations={conversations}
-          selectedId={selected?._id}
-          onSelect={openSelected}
-          onSearch={searchUsers}
-          results={results}
-          onStart={startChat}
-          onlineUsers={onlineUsers}
-          typingMap={typingMap}
-          soundEnabled={soundEnabled}
-          onToggleSound={() => setSoundEnabled((v) => !v)}
-          theme={theme}
-          onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-          onOpenNewGroup={() => setNewGroupOpen(true)}
-          onOpenProfile={() => setProfileOpen(true)}
-          onLogout={handleLogout}
-        />
-      </div>
+      {/* Ping-Chat style floating glassmorphic container */}
+      <div className="relative flex h-full w-full overflow-hidden rounded-none border-gray-600/70 bg-panel/70 shadow-2xl shadow-black/50 backdrop-blur-xl sm:rounded-2xl sm:border-2">
+        {/* Left Sidebar */}
+        <div className={`${mobileOpen ? "flex" : "hidden"} h-full w-full md:flex md:w-auto`}>
+          <Sidebar
+            user={user}
+            conversations={conversations}
+            selectedId={selected?._id}
+            onSelect={openSelected}
+            onSearch={searchUsers}
+            results={results}
+            onStart={startChat}
+            onlineUsers={onlineUsers}
+            typingMap={typingMap}
+            soundEnabled={soundEnabled}
+            onToggleSound={() => setSoundEnabled((v) => !v)}
+            theme={theme}
+            onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            onOpenNewGroup={() => setNewGroupOpen(true)}
+            onOpenProfile={() => setProfileOpen(true)}
+            onLogout={handleLogout}
+          />
+        </div>
 
-      {/* Main Chat Window */}
-      <div className={`${mobileOpen ? "hidden" : "flex"} min-w-0 flex-1 md:flex`}>
-        <ChatWindow
-          user={user}
-          conversation={selected}
-          messages={messages}
-          onSend={sendMessage}
-          onReact={reactMessage}
-          onEdit={editMessage}
-          onDelete={deleteMessage}
-          onPin={pinMessage}
-          onStar={starMessage}
-          onStartCall={startCall}
-          onOpenImage={setLightboxAttachment}
-          onNotify={showNotice}
-          socket={socket}
-          onlineUsers={onlineUsers}
-          typingUser={Boolean(selected && typingMap[selected._id])}
-          onToggleRightSidebar={() => setRightSidebarOpen((v) => !v)}
-          rightSidebarOpen={rightSidebarOpen}
-          onBack={() => setMobileOpen(true)}
-        />
-      </div>
-
-      {/* Ping-Chat style Right Sidebar (Contact/Group Info + Shared Media/Files/Starred) */}
-      {rightSidebarOpen && selected && (
-        <div className="hidden lg:flex">
-          <RightSidebar
+        {/* Main Chat Window */}
+        <div className={`${mobileOpen ? "hidden" : "flex"} min-w-0 flex-1 md:flex`}>
+          <ChatWindow
             user={user}
             conversation={selected}
             messages={messages}
-            onlineUsers={onlineUsers}
-            onClose={() => setRightSidebarOpen(false)}
-            onOpenImage={setLightboxAttachment}
-            onClearChat={clearChat}
+            onSend={sendMessage}
+            onReact={reactMessage}
+            onEdit={editMessage}
+            onDelete={deleteMessage}
+            onPin={pinMessage}
+            onStar={starMessage}
             onStartCall={startCall}
-            onJumpToMessage={jumpToMessage}
+            onOpenImage={setLightboxAttachment}
+            onNotify={showNotice}
+            socket={socket}
+            onlineUsers={onlineUsers}
+            typingUser={Boolean(selected && typingMap[selected._id])}
+            onToggleRightSidebar={() => setRightSidebarOpen((v) => !v)}
+            rightSidebarOpen={rightSidebarOpen}
+            onBack={() => setMobileOpen(true)}
           />
         </div>
-      )}
+
+        {/* Ping-Chat style Right Sidebar (Contact/Group Info + Shared Media/Files/Starred) */}
+        {rightSidebarOpen && selected && (
+          <div className="hidden lg:flex">
+            <RightSidebar
+              user={user}
+              conversation={selected}
+              messages={messages}
+              onlineUsers={onlineUsers}
+              onClose={() => setRightSidebarOpen(false)}
+              onOpenImage={setLightboxAttachment}
+              onClearChat={clearChat}
+              onStartCall={startCall}
+              onJumpToMessage={jumpToMessage}
+            />
+          </div>
+        )}
+      </div>
 
       {/* Modals */}
       {profileOpen && (

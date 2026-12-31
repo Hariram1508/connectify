@@ -18,6 +18,13 @@ export function AuthProvider({ children }) {
     setUser(data.user);
   }, []);
 
+  const loginWithToken = useCallback(async (token) => {
+    localStorage.setItem("connectify-token", token);
+    const { data } = await api.get("/users/me");
+    localStorage.setItem("connectify-user", JSON.stringify(data));
+    setUser(data);
+  }, []);
+
   const updateUser = useCallback((nextUser) => {
     localStorage.setItem("connectify-user", JSON.stringify(nextUser));
     setUser(nextUser);
@@ -40,8 +47,8 @@ export function AuthProvider({ children }) {
   }, []);
 
   const value = useMemo(
-    () => ({ user, login, register, logout, updateUser }),
-    [user, login, register, logout, updateUser]
+    () => ({ user, login, register, loginWithToken, logout, updateUser }),
+    [user, login, register, loginWithToken, logout, updateUser]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
