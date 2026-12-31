@@ -15,7 +15,7 @@ A modern full-stack MERN real-time chat application with a glassmorphic Ping-Cha
 ## Tech Stack
 - **Frontend:** React 18, Vite, Tailwind CSS, React Router, Axios, Socket.IO Client, Lucide React
 - **Backend:** Node.js, Express, MongoDB (Mongoose), Socket.IO, JWT, bcryptjs
-- **Optional Integrations:** Google OAuth 2.0, Google Gemini API (`gemini-2.0-flash`)
+- **Optional Integrations:** Google OAuth 2.0, Google Gemini API (`gemini-3.8-flash`)
 
 ## Local Setup
 

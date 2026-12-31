@@ -27,8 +27,9 @@ export async function chatWithAI(req, res) {
       { role: "user", parts: [{ text: cleanMessage }] }
     ];
 
+    const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
